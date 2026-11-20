@@ -82,5 +82,31 @@ STUB
     # The counter proves the command actually ran twice (refused + retried).
     assert_eq "$(cat "$tmpdir/counter")" "2" "ssh was invoked exactly twice (refused + retried)"
 
+    print_section_header "SSH Auth: BatchMode (no password prompts, skip with notice)"
+
+    # Dry-run: the built ssh command must carry BatchMode=yes so hosts that
+    # need a password never present an interactive prompt.
+    run_test_case "ssh command uses BatchMode=yes (password prompts disabled)" \
+        "$SCRIPT --ssh-timeout 1 --hosts '10.0.0.1' --dry-run -- uptime 2>&1" \
+        assert_contains "BatchMode=yes"
+
+    # Stub ssh: mimic a host with no matching private key — ssh (with
+    # BatchMode) refuses immediately with a "Permission denied" error instead
+    # of prompting for a password.
+    cat > "$stub/ssh" <<'STUB'
+#!/bin/bash
+echo "sheer.rey@10.0.0.1: Permission denied (publickey,password)." >&2
+exit 255
+STUB
+    chmod +x "$stub/ssh"
+
+    out=$(PATH="$stub:$PATH" "$SCRIPT" --ssh-timeout 1 --hosts '10.0.0.1' --serial -- uptime 2>&1)
+    assert_contains "$out" "[SKIP] 10.0.0.1" "password-required host reported as SKIP"
+    assert_contains "$out" "authentication not configured" "SKIP notice explains the password-prompt skip"
+    assert_not_contains "$out" "Permission denied" "raw auth error hidden by default (no prompt shown)"
+
+    # Summary reflects the skipped host.
+    assert_contains "$out" "SKIP: 1" "summary counts the password-skipped host"
+
     rm -rf "$tmpdir"
 }

@@ -187,6 +187,8 @@ for convenience, clarity, and efficiency.
   - **Auto Host-Key Handling:** First connections auto-accept and store new host keys
     (`StrictHostKeyChecking=accept-new`, no interactive "yes"); changed host keys are auto-remediated
     (stale entry removed via `ssh-keygen -R`) and the command is retried once.
+  - **No Password Prompts:** BatchMode disables interactive password prompts; hosts without a
+    matching private key are reported as SKIP with a notice instead of blocking.
   - **Flexible Host Resolution:** Same patterns as `SyncToHosts`: SSH config wildcards
     (`--hosts "Hygon-*"`), direct IPs, `user@host`, `--all`, and `--config` files.
   - **Output Control:** Status lines always shown; per-host command output hidden by default

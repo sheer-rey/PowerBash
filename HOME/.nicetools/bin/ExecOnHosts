@@ -134,6 +134,9 @@ OPTIONS:
                               known_hosts (StrictHostKeyChecking=accept-new)
     2. Changed host key    -> the stale known_hosts entry is removed with
                               ssh-keygen -R and the command is retried once
+    3. Password prompts    -> disabled (BatchMode); hosts that need a password
+                              (no matching private key) are skipped with a
+                              notice instead of blocking on an interactive prompt
 
   Host resolution rules:
     1. IP address or user@host  -->  Use directly (no SSH config lookup)
@@ -209,7 +212,10 @@ function output_separator {
 ## Build the ssh command as a bash array (no eval required), returned as a
 ## newline-separated string so the caller can reconstruct the array.
 ##
-## Host-key behavior:
+## Connection & host-key behavior:
+##   - BatchMode=yes disables password prompts: hosts that need a password
+##     fail immediately (exit 255) instead of blocking on an interactive
+##     prompt and are reported as SKIP in do_exec.
 ##   - StrictHostKeyChecking=accept-new auto-accepts and stores NEW host keys
 ##     on first connection (replaces the interactive "yes" prompt), while
 ##     still refusing keys that CHANGED (handled by run_remote).
@@ -222,6 +228,7 @@ function build_ssh_cmd {
         "ssh"
         "-o" "ConnectTimeout=${ARG_CONNECT_TIMEOUT:-$DEFAULT_CONNECT_TIMEOUT}"
         "-o" "ConnectionAttempts=1"
+        "-o" "BatchMode=yes"
         "-o" "StrictHostKeyChecking=accept-new"
     )
     if [[ -n "$ARG_KNOWN_HOSTS" ]]; then
@@ -358,12 +365,19 @@ function do_exec {
 
     # --- Status line (mapped from the raw ssh exit code) ---
     # ssh uses 255 for its own failures (unreachable, auth, host key); any
-    # other code is the remote command's exit status.
+    # other code is the remote command's exit status. BatchMode makes a host
+    # that requires a password fail with "Permission denied" instead of
+    # prompting — report it as a skipped host with a clear notice instead of
+    # surfacing the raw auth error.
     local tag msg
     if [[ $rc -eq 0 ]]; then
         tag="OK"; msg="Succeeded"
     elif [[ $rc -eq 255 ]]; then
-        tag="SKIP"; msg="Unreachable or ssh error (exit code: ${rc})"
+        if grep -q "Permission denied" "$out_file" 2>/dev/null; then
+            tag="SKIP"; msg="SSH authentication not configured (BatchMode, password prompts disabled)"
+        else
+            tag="SKIP"; msg="Unreachable or ssh error (exit code: ${rc})"
+        fi
     else
         tag="FAIL"; msg="Command failed (exit code: ${rc})"
     fi
