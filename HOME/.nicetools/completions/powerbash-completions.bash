@@ -230,7 +230,7 @@ _SyncToHosts() {
     esac
 
     if [[ "${cur}" == -* || -z "${cur}" ]]; then
-        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --delete --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" -- "${cur}") )
         return 0
     fi
 

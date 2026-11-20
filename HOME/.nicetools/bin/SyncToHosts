@@ -78,6 +78,7 @@ SERIAL_MODE=false
 DRY_RUN=false
 SHOW_OUTPUT=false
 NO_DEFAULT_EXCLUDES=false
+SYNC_DELETE=false
 SYNC_ENGINE="$DEFAULT_SYNC_ENGINE"
 
 # Host list and sync results
@@ -126,6 +127,8 @@ OPTIONS:
   Sync engine options:
     --rsync                  Use rsync for sync (default)
     --scp                    Use scp for sync
+    --delete                 Delete extraneous files on the receiving side
+                             (rsync only, ignored by scp)
     -e, --exclude <PATTERN>  Exclude pattern (repeatable; rsync only, ignored by scp)
     --no-default-excludes    Do not apply the default exclude patterns (rsync only)
     --timeout <SECONDS>      Sync timeout (default: ${DEFAULT_RSYNC_TIMEOUT})
@@ -222,6 +225,10 @@ function build_rsync_cmd {
     local -a sources=("$@")
 
     local -a cmd=("rsync" "-aP")
+    # Mirror rsync's --delete: remove extraneous files on the receiving side.
+    if [[ "$SYNC_DELETE" == "true" ]]; then
+        cmd+=("--delete")
+    fi
     cmd+=("--timeout=${ARG_RSYNC_TIMEOUT:-$DEFAULT_RSYNC_TIMEOUT}")
     cmd+=("-e" "ssh -o ConnectTimeout=${ARG_CONNECT_TIMEOUT:-$DEFAULT_CONNECT_TIMEOUT} -o BatchMode=yes")
 
@@ -373,7 +380,7 @@ function do_sync {
 
 function parse_args {
     local sopt="hvs:f:d:c:e:j:"
-    local lopt="help,verbose,src:,file:,dst:,config:,hosts:,exclude:,timeout:,ssh-timeout:,jobs:,serial,dry-run,show-output,no-default-excludes,scp,rsync,all,log:"
+    local lopt="help,verbose,src:,file:,dst:,config:,hosts:,exclude:,timeout:,ssh-timeout:,jobs:,serial,dry-run,show-output,no-default-excludes,scp,rsync,delete,all,log:"
 
     if ! ParseArguments "$(basename "${BASH_SOURCE[0]}")" $sopt $lopt "$@"; then
         exit 1
@@ -466,6 +473,11 @@ function parse_args {
                 SYNC_ENGINE="rsync"
                 shift
                 ;;
+            --delete)
+                # rsync only; ignored (with a warning) when scp is selected
+                SYNC_DELETE=true
+                shift
+                ;;
             --all)
                 ARG_HOSTS+=("all")
                 shift
@@ -510,6 +522,11 @@ function validate_args {
     # --exclude patterns (and the default excludes) will not be applied.
     if [[ "$SYNC_ENGINE" == "scp" && ${#ARG_EXCLUDES[@]} -gt 0 ]]; then
         PrintWarning "scp does not support --exclude; the exclude patterns will be ignored"
+    fi
+
+    # scp has no --delete counterpart. Warn and ignore (rsync only).
+    if [[ "$SYNC_ENGINE" == "scp" && "$SYNC_DELETE" == "true" ]]; then
+        PrintWarning "scp does not support --delete; it will be ignored"
     fi
 
     return $errors

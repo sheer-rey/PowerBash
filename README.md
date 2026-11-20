@@ -171,6 +171,8 @@ for convenience, clarity, and efficiency.
   - **Parallel Sync by Default:** Auto-detects concurrency based on CPU cores and host count (configurable via `-j`/`--jobs`).
   - **Flexible Host Resolution:** Supports wildcards matching SSH config (`--hosts "Hygon-*"`), direct IPs, `user@host` format, and mixed patterns.
   - **Dual Sync Engines:** Choose between `rsync` (default with smart excludes) and `scp`.
+  - **Delete Mirror:** `--delete` mirrors rsync's `--delete` (removes extraneous remote files);
+    rsync only, ignored (with a warning) under `scp`.
   - **Enhanced Visibility:** Supports verbose modes (`-v`, `-vv`, `-vvv`) and segmented output per host.
   - **Run Logs:** `--log <FILE>` writes a plain-text combined log (per-host status + full transfer
     output) after the run.

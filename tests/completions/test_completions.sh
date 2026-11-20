@@ -81,11 +81,12 @@ run_tests() {
 
     print_section_header "SyncToHosts"
 
-    assert_completion _SyncToHosts "--help --serial --dry-run --show-output --log --hosts --config --all --src --file --dst --rsync --scp --exclude --no-default-excludes --timeout --ssh-timeout --jobs" "SyncToHosts -- completes long options" SyncToHosts --
+    assert_completion _SyncToHosts "--help --serial --dry-run --show-output --log --hosts --config --all --src --file --dst --delete --rsync --scp --exclude --no-default-excludes --timeout --ssh-timeout --jobs" "SyncToHosts -- completes long options" SyncToHosts --
     assert_completion _SyncToHosts "--serial --show-output --src --scp --ssh-timeout" "SyncToHosts --s filters prefix" SyncToHosts --s
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts - completes all options" SyncToHosts -
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> completes options" SyncToHosts ""
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> after flag completes options" SyncToHosts --serial ""
+    assert_completion _SyncToHosts "--dry-run --dst --delete" "SyncToHosts --d filters prefix" SyncToHosts --d
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --delete --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts - completes all options" SyncToHosts -
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --delete --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> completes options" SyncToHosts ""
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --delete --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> after flag completes options" SyncToHosts --serial ""
 
     # Comma-separated host list: the prefix before the comma must be preserved.
     local comma_out

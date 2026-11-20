@@ -11,7 +11,7 @@ Tests for `HOME/.nicetools/bin/SyncToHosts`.
 | `test_validation.sh` | Argument validation (missing required args) |
 | `test_host_resolution.sh` | Host discovery: IP, user@host, wildcards, mixed |
 | `test_config_file.sh` | Config file reading |
-| `test_engines.sh` | Sync engine selection (rsync/scp) |
+| `test_engines.sh` | Sync engine selection (rsync/scp, `--delete` rsync-only) |
 | `test_modes.sh` | Parallel vs serial mode |
 | `test_verbose.sh` | Verbosity levels |
 | `test_concurrency.sh` | Concurrent job control |

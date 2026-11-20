@@ -80,6 +80,14 @@ run_tests() {
         "$SCRIPT --ssh-timeout 1 -h" \
         assert_contains "--show-output"
 
+    run_test_case "--delete option documented" \
+        "$SCRIPT --ssh-timeout 1 -h" \
+        assert_contains "--delete"
+
+    run_test_case "--delete notes rsync-only" \
+        "$SCRIPT --ssh-timeout 1 -h" \
+        assert_contains "rsync only"
+
     run_test_case "--log option documented" \
         "$SCRIPT --ssh-timeout 1 -h" \
         assert_contains "--log <FILE>"
