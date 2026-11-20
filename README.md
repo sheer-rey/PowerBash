@@ -35,7 +35,7 @@ for convenience, clarity, and efficiency.
   - Enables programmable completion if available.
 - **Bash Completion:**  
   - Provides tab completion for the exported functions (`osc_yank`, `fix_owner`) and nicetools
-    scripts (`ArchiveToRDN`, `CreateSSHTunnel`, `SyncToHosts`, `OpenWithEdge`).
+    scripts (`ArchiveToRDN`, `CreateSSHTunnel`, `SyncToHosts`, `ExecOnHosts`, `OpenWithEdge`).
   - Completions are loaded automatically from `~/.nicetools/completions/powerbash-completions.bash`.
 
 ### 🛠️ User-Scoped Git Configuration
@@ -138,6 +138,19 @@ for convenience, clarity, and efficiency.
     - Logging functions: `PrintError`, `PrintWarning`, `PrintInfo`, `PrintDebug`.
     - Configurable log level via `SC_LOG_LEVEL` (`quiet`, `error`, `warning`, `info`, `debug`).
 
+- **`host_discovery` Library:**  
+  - A shared host-discovery module (`~/.nicetools/host_discovery`) sourced by the
+    multi-host scripts (`SyncToHosts`, `ExecOnHosts`).
+  - Provides SSH config parsing, wildcard/IP/`user@host` host pattern resolution,
+    config-file host lists and deduplicated host-list building.
+
+- **`job_control` Library:**  
+  - A shared parallel job-control module (`~/.nicetools/job_control`) sourced by the
+    multi-host scripts (`SyncToHosts`, `ExecOnHosts`).
+  - Provides concurrency auto-detection/limits (`-j`), a parallel job launcher, wait,
+    temp-file cleanup and interrupt handling; behavior is configured per script via
+    the `JOB_LABEL`, `JOB_TMP_PREFIX`, `JOB_WORK_FUNC` and `JOB_REPLAY_DETAIL` globals.
+
 - **`ArchiveToRDN`:**  
   - Archive files and transfer them to a remote server via SFTP.
   - Supports custom host/user, working directory, transfer, and cleanup options.
@@ -159,10 +172,30 @@ for convenience, clarity, and efficiency.
   - **Flexible Host Resolution:** Supports wildcards matching SSH config (`--hosts "Hygon-*"`), direct IPs, `user@host` format, and mixed patterns.
   - **Dual Sync Engines:** Choose between `rsync` (default with smart excludes) and `scp`.
   - **Enhanced Visibility:** Supports verbose modes (`-v`, `-vv`, `-vvv`) and segmented output per host.
+  - **Run Logs:** `--log <FILE>` writes a plain-text combined log (per-host status + full transfer
+    output) after the run.
   - **Safe Operation:** Includes `--dry-run` mode for testing and `--serial` mode for sequential sync.
   - **Config File Support:** Read host lists from YAML-style config files.
-  - **Tested:** 101 unit tests covering all major functionality.
+  - **Tested:** extensive unit tests covering all major functionality.
   - **Location:** `~/.nicetools/bin/SyncToHosts`
+
+- **Multi-Host Command Execution (ExecOnHosts):**  
+  - **Universal Multi-Host Command Runner:** Executes a command on multiple remote hosts via SSH
+    in one shot (parallel by default, `--serial` available).
+  - **Auto Host-Key Handling:** First connections auto-accept and store new host keys
+    (`StrictHostKeyChecking=accept-new`, no interactive "yes"); changed host keys are auto-remediated
+    (stale entry removed via `ssh-keygen -R`) and the command is retried once.
+  - **Flexible Host Resolution:** Same patterns as `SyncToHosts`: SSH config wildcards
+    (`--hosts "Hygon-*"`), direct IPs, `user@host`, `--all`, and `--config` files.
+  - **Output Control:** Status lines always shown; per-host command output hidden by default
+    (`--show-output` reveals it). `--log <FILE>` writes a plain-text combined log — every host's
+    status + full output, plus the summary — after the run, even when the terminal stays quiet.
+  - **Per-Host Status:** OK / SKIP (ssh-level failure, exit 255) / FAIL (non-zero command exit).
+  - **Isolated Trust Stores:** `--known-hosts <FILE>` reads/updates a dedicated known_hosts file.
+  - **Safe Operation:** `--dry-run` prints the exact `ssh` command without connecting.
+  - **Tested:** extensive unit tests, including end-to-end host-key remediation and `--log` capture
+    with a stubbed `ssh`.
+  - **Location:** `~/.nicetools/bin/ExecOnHosts`
 
 ### 🌐 SSH Tunnel Systemd Service
 
@@ -175,12 +208,15 @@ for convenience, clarity, and efficiency.
 
 ### 🧪 Testing
 
-- **Automated Test Suite:** Comprehensive test coverage for `SyncToHosts` with 101 unit tests.
+- **Automated Test Suite:** Comprehensive test coverage for `SyncToHosts` (134 unit tests) and
+  `ExecOnHosts` (129 unit tests).
 - **Location:** `tests/` directory contains test infrastructure and component-specific tests.
 - **Running Tests:** `bash tests/run_tests.sh` - runs all tests and produces detailed output.
-- **Features Tested:** Host resolution, parallel/serial modes, concurrency control, argument validation, and more.
-- **Components:** `sync-to-hosts`, `completions` (bash completion bindings and option completion)
-  and `open-with-edge` (WSL gate and target resolution via `--dry-run`).
+- **Features Tested:** Host resolution, parallel/serial modes, concurrency control, argument
+  validation, automatic host-key handling (first-connection accept and changed-key remediation),
+  combined `--log` file capture, and more.
+- **Components:** `sync-to-hosts`, `exec-on-hosts`, `completions` (bash completion bindings and option
+  completion) and `open-with-edge` (WSL gate and target resolution via `--dry-run`).
 
 > **Quoting reminder:** Arguments to `SyncToHosts` that contain shell wildcards (`*`, `?`)
 > must be quoted so the shell does not expand them into local filenames before the script

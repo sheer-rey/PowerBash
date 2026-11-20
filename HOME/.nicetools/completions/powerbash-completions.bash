@@ -201,7 +201,7 @@ _SyncToHosts() {
                 return 0
             fi
             ;;
-        -c|--config)
+        -c|--config|--log)
             COMPREPLY=( $(compgen -f -- "${cur}") )
             return 0
             ;;
@@ -230,7 +230,7 @@ _SyncToHosts() {
     esac
 
     if [[ "${cur}" == -* || -z "${cur}" ]]; then
-        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" -- "${cur}") )
         return 0
     fi
 
@@ -288,7 +288,7 @@ _ExecOnHosts() {
             COMPREPLY=( $(compgen -f -- "${cur}") )
             return 0
             ;;
-        --known-hosts)
+        --known-hosts|--log)
             COMPREPLY=( $(compgen -f -- "${cur}") )
             return 0
             ;;
@@ -302,7 +302,7 @@ _ExecOnHosts() {
     esac
 
     if [[ "${cur}" == -* || -z "${cur}" ]]; then
-        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" -- "${cur}") )
         return 0
     fi
 

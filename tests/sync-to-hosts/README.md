@@ -15,6 +15,7 @@ Tests for `HOME/.nicetools/bin/SyncToHosts`.
 | `test_modes.sh` | Parallel vs serial mode |
 | `test_verbose.sh` | Verbosity levels |
 | `test_concurrency.sh` | Concurrent job control |
+| `test_log.sh` | `--log <FILE>`: combined plain-text log capture (serial, parallel, dry-run, SKIP, unwritable path) |
 
 ## Running
 

@@ -81,11 +81,11 @@ run_tests() {
 
     print_section_header "SyncToHosts"
 
-    assert_completion _SyncToHosts "--help --serial --dry-run --show-output --hosts --config --all --src --file --dst --rsync --scp --exclude --no-default-excludes --timeout --ssh-timeout --jobs" "SyncToHosts -- completes long options" SyncToHosts --
+    assert_completion _SyncToHosts "--help --serial --dry-run --show-output --log --hosts --config --all --src --file --dst --rsync --scp --exclude --no-default-excludes --timeout --ssh-timeout --jobs" "SyncToHosts -- completes long options" SyncToHosts --
     assert_completion _SyncToHosts "--serial --show-output --src --scp --ssh-timeout" "SyncToHosts --s filters prefix" SyncToHosts --s
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts - completes all options" SyncToHosts -
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> completes options" SyncToHosts ""
-    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> after flag completes options" SyncToHosts --serial ""
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts - completes all options" SyncToHosts -
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> completes options" SyncToHosts ""
+    assert_completion _SyncToHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -s --src -f --file -d --dst --rsync --scp -e --exclude --no-default-excludes --timeout --ssh-timeout -j --jobs" "SyncToHosts <space> after flag completes options" SyncToHosts --serial ""
 
     # Comma-separated host list: the prefix before the comma must be preserved.
     local comma_out
@@ -103,11 +103,11 @@ run_tests() {
 
     print_section_header "ExecOnHosts"
 
-    assert_completion _ExecOnHosts "--help --serial --dry-run --show-output --hosts --config --all --jobs --ssh-timeout --known-hosts" "ExecOnHosts -- completes long options" ExecOnHosts --
+    assert_completion _ExecOnHosts "--help --serial --dry-run --show-output --log --hosts --config --all --jobs --ssh-timeout --known-hosts" "ExecOnHosts -- completes long options" ExecOnHosts --
     assert_completion _ExecOnHosts "--serial --show-output --ssh-timeout" "ExecOnHosts --s filters prefix" ExecOnHosts --s
-    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts - completes all options" ExecOnHosts -
-    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> completes options" ExecOnHosts ""
-    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> after flag completes options" ExecOnHosts --serial ""
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts - completes all options" ExecOnHosts -
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> completes options" ExecOnHosts ""
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --log --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> after flag completes options" ExecOnHosts --serial ""
 
     # After the "--" command separator, nothing is completed (remote command).
     assert_completion _ExecOnHosts "" "ExecOnHosts after -- completes nothing" ExecOnHosts --hosts localhost -- ""

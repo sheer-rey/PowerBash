@@ -67,12 +67,14 @@ ARG_CONFIG=""
 ARG_CONNECT_TIMEOUT=""
 ARG_CONCURRENT_JOBS=""
 ARG_KNOWN_HOSTS=""
+ARG_LOG=""
 
 # Runtime flags
 VERBOSE_LEVEL=0
 SERIAL_MODE=false
 DRY_RUN=false
-# Per-host command output is hidden by default; --show-output reveals it.
+# Per-host command output is hidden by default; --show-output reveals it,
+# --log <FILE> always records it in plain text.
 SHOW_OUTPUT=false
 
 # Host list and execution results
@@ -116,6 +118,10 @@ OPTIONS:
   SSH options:
     --ssh-timeout <SECONDS>  SSH connection timeout (default: ${DEFAULT_CONNECT_TIMEOUT})
     --known-hosts <FILE>     known_hosts file to read/update (default: ~/.ssh/known_hosts)
+
+  Logging:
+    --log <FILE>             Write a plain-text combined log (per-host status and
+                             full output) to FILE after the run
 
   Concurrency:
     -j, --jobs <N>           Max concurrent exec jobs (default: auto-detect)
@@ -268,6 +274,11 @@ function remediate_changed_key {
     else
         PrintWarning "Failed to remove the stale host key entry for '$keyhost' ($kh_file may not exist or be unwritable)"
     fi
+
+    # Record the remediation event in the --log file for auditing.
+    if [[ -n "$ARG_LOG" ]]; then
+        echo "# [WARN] Host key for '$host' changed; stale entry removed from $kh_file and command retried" >> "$ARG_LOG"
+    fi
 }
 
 ## Run the command on a single host, capturing all output to $out_file.
@@ -320,13 +331,15 @@ function do_exec {
 
     # --- Dry run: show the ssh command without connecting ---
     if [[ "$DRY_RUN" == "true" ]]; then
-        output_separator "$host" "DRY-RUN" "Would execute" "$SHOW_OUTPUT"
         local -a dry_cmd=()
         local line
         while IFS= read -r line; do
             dry_cmd+=("$line")
         done < <(build_ssh_cmd "$host" "${ARG_COMMAND[@]}")
+        output_separator "$host" "DRY-RUN" "Would execute" "$SHOW_OUTPUT"
         echo -e "  ${font_cyan}Command:${font_reset} ${dry_cmd[*]}"
+        log_host_block "$host" "DRY-RUN" "Would execute"
+        [[ -n "$ARG_LOG" ]] && echo "  Command: ${dry_cmd[*]}" >> "$ARG_LOG"
         return 0
     fi
 
@@ -346,18 +359,24 @@ function do_exec {
     # --- Status line (mapped from the raw ssh exit code) ---
     # ssh uses 255 for its own failures (unreachable, auth, host key); any
     # other code is the remote command's exit status.
+    local tag msg
     if [[ $rc -eq 0 ]]; then
-        output_separator "$host" "OK" "Succeeded" "$SHOW_OUTPUT"
+        tag="OK"; msg="Succeeded"
     elif [[ $rc -eq 255 ]]; then
-        output_separator "$host" "SKIP" "Unreachable or ssh error (exit code: ${rc})" "$SHOW_OUTPUT"
+        tag="SKIP"; msg="Unreachable or ssh error (exit code: ${rc})"
     else
-        output_separator "$host" "FAIL" "Command failed (exit code: ${rc})" "$SHOW_OUTPUT"
+        tag="FAIL"; msg="Command failed (exit code: ${rc})"
     fi
+
+    output_separator "$host" "$tag" "$msg" "$SHOW_OUTPUT"
 
     # Replay the captured command output when --show-output is given.
     if [[ "$SHOW_OUTPUT" == "true" && -s "$out_file" ]]; then
         cat "$out_file"
     fi
+
+    # Record the host block (status + full output) in the --log file.
+    log_host_block "$host" "$tag" "$msg" "$out_file"
 
     # In serial mode the temp file is owned by this run.
     if [[ -z "$detail_file" ]]; then
@@ -376,7 +395,7 @@ function do_exec {
 
 function parse_args {
     local sopt="hvc:j:"
-    local lopt="help,verbose,serial,show-output,dry-run,hosts:,config:,all,jobs:,ssh-timeout:,known-hosts:"
+    local lopt="help,verbose,serial,show-output,dry-run,hosts:,config:,all,jobs:,ssh-timeout:,known-hosts:,log:"
 
     if ! ParseArguments "$(basename "${BASH_SOURCE[0]}")" $sopt $lopt "$@"; then
         exit 1
@@ -419,6 +438,10 @@ function parse_args {
                 ;;
             --known-hosts)
                 ARG_KNOWN_HOSTS="$2"
+                shift 2
+                ;;
+            --log)
+                ARG_LOG="$2"
                 shift 2
                 ;;
             -j|--jobs)
@@ -496,6 +519,11 @@ function print_summary {
 
     echo ""
     PrintInfo "${font_bold}Exec Summary:${font_reset}  ${font_cyan}Total: ${total}${font_reset}  ${font_green}OK: ${count_ok}${font_reset}  ${font_yellow}SKIP: ${count_skip}${font_reset}  ${font_red}FAIL: ${count_fail}${font_reset}"
+
+    # Mirror the summary into the --log file (plain text).
+    if [[ -n "$ARG_LOG" ]]; then
+        echo "Exec Summary: Total: $total  OK: $count_ok  SKIP: $count_skip  FAIL: $count_fail" >> "$ARG_LOG"
+    fi
 }
 
 # ============================================================================
@@ -534,6 +562,19 @@ function main {
     fi
     [[ "$DRY_RUN" == "true" ]] && PrintInfo "  *** DRY-RUN MODE ***"
     echo ""
+
+    # --- Prepare the --log file (truncate or fail early) ---
+    if [[ -n "$ARG_LOG" ]]; then
+        if ! : > "$ARG_LOG" 2>/dev/null; then
+            PrintError "Cannot write log file: $ARG_LOG"
+            exit 1
+        fi
+        {
+            echo "# ExecOnHosts log - $(date '+%F %T')"
+            echo "# Command: ${ARG_COMMAND[*]}"
+            echo "# Hosts: ${#HOST_LIST[@]}"
+        } >> "$ARG_LOG"
+    fi
 
     # --- Execute ---
     if [[ "$SERIAL_MODE" == "true" ]]; then

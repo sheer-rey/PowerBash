@@ -162,3 +162,26 @@ function cleanup_on_interrupt {
 
     exit 130
 }
+
+## Append a per-host status block to the caller's --log file (ARG_LOG),
+## optionally followed by the captured output file contents. A no-op when the
+## caller did not enable --log. Uses plain text (no ANSI) so the log is
+## readable in any editor.
+function log_host_block {
+    local host="$1"
+    local tag="$2"
+    local msg="$3"
+    local out="${4:-}"
+
+    [[ -n "$ARG_LOG" ]] || return 0
+
+    {
+        echo ""
+        echo "========================================"
+        echo "[${tag}] ${host} - ${msg}"
+        echo "========================================"
+        if [[ -n "$out" && -f "$out" ]]; then
+            cat "$out"
+        fi
+    } >> "$ARG_LOG"
+}

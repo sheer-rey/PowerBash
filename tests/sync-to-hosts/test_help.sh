@@ -80,6 +80,10 @@ run_tests() {
         "$SCRIPT --ssh-timeout 1 -h" \
         assert_contains "--show-output"
 
+    run_test_case "--log option documented" \
+        "$SCRIPT --ssh-timeout 1 -h" \
+        assert_contains "--log <FILE>"
+
     run_test_case "--no-default-excludes option documented" \
         "$SCRIPT --ssh-timeout 1 -h" \
         assert_contains "--no-default-excludes"

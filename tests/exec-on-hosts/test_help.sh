@@ -16,6 +16,7 @@ run_tests() {
     assert_contains "$help" "--serial" "serial option documented"
     assert_contains "$help" "--dry-run" "dry-run option documented"
     assert_contains "$help" "--show-output" "show-output option documented"
+    assert_contains "$help" "--log <FILE>" "log option documented"
     assert_contains "$help" "Wildcards match SSH config" "host selection documented"
     assert_contains "$help" "--all" "all-hosts option documented"
     assert_contains "$help" "-c, --config" "config option documented"

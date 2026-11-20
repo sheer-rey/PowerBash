@@ -15,6 +15,7 @@ Tests for `HOME/.nicetools/bin/ExecOnHosts`.
 | `test_verbose.sh` | Verbosity levels |
 | `test_concurrency.sh` | Concurrent job control (`-j` limits, queued completion) |
 | `test_host_keys.sh` | Auto host-key handling: first-connection `accept-new` and changed-key `ssh-keygen -R` + retry |
+| `test_log.sh` | `--log <FILE>`: combined plain-text log capture (default output hidden, `--show-output`, parallel, dry-run, SKIP, unwritable path) |
 
 ## Notes
 
