@@ -1,0 +1,194 @@
+#!/bin/bash
+####################################################################################################
+# @file     host_discovery
+# @brief    Shared host discovery for multi-host nicetools scripts (SyncToHosts, ExecOnHosts).
+#
+# Provides host pattern resolution, SSH config parsing and host-list building.
+# Sourced (not executed) by the multi-host scripts; depends on the `predefined`
+# library for PrintWarning/PrintError and on the caller for the ARG_CONFIG/
+# ARG_HOSTS globals, the HOST_LIST array and the log_* helpers (all resolved
+# at call time).
+#
+# @author   sheer.rey<sheer.rey@gmail.com>
+# @date     11/17/2026
+# @version  1.0
+####################################################################################################
+
+## Extract all Host names from ~/.ssh/config
+function parse_ssh_config {
+    local config_file="${HOME}/.ssh/config"
+    [[ ! -f "$config_file" ]] && return 0
+
+    awk '
+        /^[[:space:]]*Host[[:space:]]/ {
+            # Print every token after "Host"
+            for (i = 1; i <= NF; i++) {
+                if ($i == "Host") {
+                    for (j = i + 1; j <= NF; j++) print $j
+                    break
+                }
+            }
+        }
+    ' "$config_file" | grep -v '^[*!]'  # filter out wildcard-default and negation entries
+}
+
+## Check whether a string is a bare IPv4 address
+function is_ip {
+    [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+}
+
+## Check whether a string looks like user@host
+function is_user_host {
+    [[ "$1" =~ ^[^@]+@.+$ ]]
+}
+
+## Check whether a string contains wildcard characters
+function has_wildcard {
+    [[ "$1" == *"*"* || "$1" == *"?"* ]]
+}
+
+## Convert a wildcard pattern to a bash regex and test against a hostname
+function match_wildcard {
+    local host="$1"
+    local pattern="$2"
+    local regex
+
+    # Escape dots, then convert * and ? to regex equivalents
+    regex=$(echo "$pattern" | sed 's/\./\\./g; s/\*/.*/g; s/\?/./g')
+    [[ "$host" =~ ^${regex}$ ]]
+}
+
+## Find SSH-config hosts whose names match a pattern
+function match_from_ssh_config {
+    local pattern="$1"
+    parse_ssh_config | while read -r host; do
+        if match_wildcard "$host" "$pattern"; then
+            echo "$host"
+        fi
+    done
+}
+
+## Resolve a SINGLE host pattern (no commas) into one or more concrete host strings.
+##
+## Rules (in order):
+##   1. "all"        -> every Host in ~/.ssh/config
+##   2. Bare IPv4    -> return as-is (direct host)
+##   3. user@host    -> return as-is (direct host)
+##   4. Contains */? -> match against SSH config
+##   5. Otherwise    -> try SSH config; if no match, warn and treat as direct host
+function resolve_single_host {
+    local pattern="$1"
+
+    [[ -z "$pattern" ]] && return 0
+
+    # Rule 1: all
+    if [[ "$pattern" == "all" ]]; then
+        parse_ssh_config
+        return
+    fi
+
+    # Rule 2: bare IP
+    if is_ip "$pattern"; then
+        echo "$pattern"
+        return
+    fi
+
+    # Rule 3: user@host
+    if is_user_host "$pattern"; then
+        echo "$pattern"
+        return
+    fi
+
+    # Rule 4: wildcard pattern
+    if has_wildcard "$pattern"; then
+        match_from_ssh_config "$pattern"
+        return
+    fi
+
+    # Rule 5: plain name — try SSH config first
+    local found
+    found=$(match_from_ssh_config "$pattern")
+    if [[ -n "$found" ]]; then
+        echo "$found"
+    else
+        # Warning to stderr so it doesn't pollute host-list capture on stdout
+        PrintWarning "'$pattern' not found in SSH config, treating as direct host" >&2
+        echo "$pattern"
+    fi
+}
+
+## Resolve a comma-separated (or single) host pattern.
+function get_hosts_from_pattern {
+    local input="$1"
+
+    # Quick check for unambiguous direct formats (no commas)
+    if is_ip "$input"; then
+        echo "$input"
+        return
+    fi
+    if is_user_host "$input" && [[ "$input" != *","* ]]; then
+        echo "$input"
+        return
+    fi
+
+    # Split on comma and resolve each part
+    local saved_ifs="$IFS"
+    IFS=','
+    for part in $input; do
+        # Trim leading/trailing whitespace
+        part=$(echo "$part" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        [[ -z "$part" ]] && continue
+        resolve_single_host "$part"
+    done
+    IFS="$saved_ifs"
+}
+
+## Read host patterns from a config file (one per line, # comments, blank lines ignored).
+function read_hosts_from_config {
+    local config_file="$1"
+    [[ ! -f "$config_file" ]] && { PrintError "Config file not found: $config_file"; return 1; }
+
+    while read -r line; do
+        # Strip comments and whitespace
+        line="${line%%#*}"
+        line=$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        [[ -z "$line" ]] && continue
+        get_hosts_from_pattern "$line"
+    done < "$config_file"
+}
+
+## Build the final (deduplicated) host list from all configured sources.
+##
+## Reads the caller's ARG_CONFIG and ARG_HOSTS globals (must be declared before
+## this function is invoked) and fills the caller's HOST_LIST array with the
+## resolved, deduplicated host strings.
+function build_host_list {
+    HOST_LIST=()
+    local -a raw_hosts=()
+
+    # 1. From config file
+    if [[ -n "$ARG_CONFIG" ]]; then
+        log_info "Reading hosts from config file: $ARG_CONFIG"
+        while read -r h; do
+            [[ -n "$h" ]] && raw_hosts+=("$h")
+        done < <(read_hosts_from_config "$ARG_CONFIG")
+    fi
+
+    # 2. From command-line --hosts
+    for pattern in "${ARG_HOSTS[@]}"; do
+        while read -r h; do
+            [[ -n "$h" ]] && raw_hosts+=("$h")
+        done < <(get_hosts_from_pattern "$pattern")
+    done
+
+    # Deduplicate while preserving order
+    local -A seen=()
+    for h in "${raw_hosts[@]}"; do
+        if [[ -z "${seen[$h]:-}" ]]; then
+            seen[$h]=1
+            HOST_LIST+=("$h")
+        fi
+    done
+
+    log_debug "Resolved host list (${#HOST_LIST[@]}): ${HOST_LIST[*]}"
+}

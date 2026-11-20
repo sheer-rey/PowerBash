@@ -241,6 +241,78 @@ _SyncToHosts() {
 complete -F _SyncToHosts SyncToHosts
 
 # ============================================================================
+# ExecOnHosts
+# ============================================================================
+_ExecOnHosts() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    case "${prev}" in
+        --)
+            # Everything after "--" is the remote command; complete nothing.
+            return 0
+            ;;
+        --hosts)
+            # Support comma-separated host lists: when the current word contains
+            # a comma, complete the part after the last comma and keep the prefix.
+            local prefix=""
+            local suffix="${cur}"
+            if [[ "${cur}" == *","* ]]; then
+                prefix="${cur%,*},"
+                suffix="${cur##*,}"
+            fi
+            # If the part after the last comma is already a complete host name,
+            # the host list is finished. Do not offer any completion so the
+            # current word (the host list) is left untouched.
+            if [[ -n "${suffix}" ]] && grep -qxF "${suffix}" < <(_powerbash_ssh_hosts); then
+                COMPREPLY=()
+                return 0
+            fi
+            COMPREPLY=( $(compgen -W "$(_powerbash_ssh_hosts)" -- "${suffix}" | sed "s/^/${prefix}/") )
+            return 0
+            ;;
+        *","*)
+            # Cursor is right after a comma in a host list (e.g. "localhost,").
+            # Only trigger when the previous word ends with a comma, i.e. the
+            # user is about to type the next host. If the host list is complete
+            # (contains a comma but does not end with one), fall through to
+            # complete command-line options instead.
+            if [[ "${prev}" == *"," ]]; then
+                local prefix="${prev%,*},"
+                COMPREPLY=( $(compgen -W "$(_powerbash_ssh_hosts)" -- "${cur}" | sed "s/^/${prefix}/") )
+                return 0
+            fi
+            ;;
+        -c|--config)
+            COMPREPLY=( $(compgen -f -- "${cur}") )
+            return 0
+            ;;
+        --known-hosts)
+            COMPREPLY=( $(compgen -f -- "${cur}") )
+            return 0
+            ;;
+        --ssh-timeout|-j|--jobs)
+            COMPREPLY=( $(compgen -W "$(seq 1 100)" -- "${cur}") )
+            return 0
+            ;;
+        -h|--help)
+            return 0
+            ;;
+    esac
+
+    if [[ "${cur}" == -* || -z "${cur}" ]]; then
+        COMPREPLY=( $(compgen -W "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" -- "${cur}") )
+        return 0
+    fi
+
+    # complete with hosts
+    COMPREPLY=( $(compgen -W "$(_powerbash_ssh_hosts)" -- "${cur}") )
+    return 0
+}
+complete -F _ExecOnHosts ExecOnHosts
+
+# ============================================================================
 # OpenWithEdge
 # ============================================================================
 _OpenWithEdge() {

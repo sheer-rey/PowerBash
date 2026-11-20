@@ -19,6 +19,28 @@ else
     exit 1
 fi
 
+# load shared host discovery functions (also used by ExecOnHosts)
+if [ -f "${script_root}/../host_discovery" ]; then
+    source "${script_root}/../host_discovery"
+else
+    PrintError "host_discovery file not found in ${script_root}!"
+    exit 1
+fi
+
+# load shared job control functions (also used by ExecOnHosts)
+if [ -f "${script_root}/../job_control" ]; then
+    source "${script_root}/../job_control"
+else
+    PrintError "job_control file not found in ${script_root}!"
+    exit 1
+fi
+
+# per-host job configuration consumed by the shared job_control module
+JOB_LABEL="sync"
+JOB_TMP_PREFIX="sync"
+JOB_WORK_FUNC="do_sync"
+JOB_REPLAY_DETAIL=true
+
 # ============================================================================
 # Configuration constants
 # ============================================================================
@@ -182,329 +204,6 @@ function output_separator {
     else
         echo -e "${color}[${tag}] ${host} - ${msg}${font_reset}"
     fi
-}
-
-# ============================================================================
-# Host discovery
-# ============================================================================
-
-## Extract all Host names from ~/.ssh/config
-function parse_ssh_config {
-    local config_file="${HOME}/.ssh/config"
-    [[ ! -f "$config_file" ]] && return 0
-
-    awk '
-        /^[[:space:]]*Host[[:space:]]/ {
-            # Print every token after "Host"
-            for (i = 1; i <= NF; i++) {
-                if ($i == "Host") {
-                    for (j = i + 1; j <= NF; j++) print $j
-                    break
-                }
-            }
-        }
-    ' "$config_file" | grep -v '^[*!]'  # filter out wildcard-default and negation entries
-}
-
-## Check whether a string is a bare IPv4 address
-function is_ip {
-    [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
-}
-
-## Check whether a string looks like user@host
-function is_user_host {
-    [[ "$1" =~ ^[^@]+@.+$ ]]
-}
-
-## Check whether a string contains wildcard characters
-function has_wildcard {
-    [[ "$1" == *"*"* || "$1" == *"?"* ]]
-}
-
-## Convert a wildcard pattern to a bash regex and test against a hostname
-function match_wildcard {
-    local host="$1"
-    local pattern="$2"
-    local regex
-
-    # Escape dots, then convert * and ? to regex equivalents
-    regex=$(echo "$pattern" | sed 's/\./\\./g; s/\*/.*/g; s/\?/./g')
-    [[ "$host" =~ ^${regex}$ ]]
-}
-
-## Find SSH-config hosts whose names match a pattern
-function match_from_ssh_config {
-    local pattern="$1"
-    parse_ssh_config | while read -r host; do
-        if match_wildcard "$host" "$pattern"; then
-            echo "$host"
-        fi
-    done
-}
-
-## Resolve a SINGLE host pattern (no commas) into one or more concrete host strings.
-##
-## Rules (in order):
-##   1. "all"        -> every Host in ~/.ssh/config
-##   2. Bare IPv4    -> return as-is (direct host)
-##   3. user@host    -> return as-is (direct host)
-##   4. Contains */? -> match against SSH config
-##   5. Otherwise    -> try SSH config; if no match, warn and treat as direct host
-function resolve_single_host {
-    local pattern="$1"
-
-    [[ -z "$pattern" ]] && return 0
-
-    # Rule 1: all
-    if [[ "$pattern" == "all" ]]; then
-        parse_ssh_config
-        return
-    fi
-
-    # Rule 2: bare IP
-    if is_ip "$pattern"; then
-        echo "$pattern"
-        return
-    fi
-
-    # Rule 3: user@host
-    if is_user_host "$pattern"; then
-        echo "$pattern"
-        return
-    fi
-
-    # Rule 4: wildcard pattern
-    if has_wildcard "$pattern"; then
-        match_from_ssh_config "$pattern"
-        return
-    fi
-
-    # Rule 5: plain name — try SSH config first
-    local found
-    found=$(match_from_ssh_config "$pattern")
-    if [[ -n "$found" ]]; then
-        echo "$found"
-    else
-        # Warning to stderr so it doesn't pollute host-list capture on stdout
-        PrintWarning "'$pattern' not found in SSH config, treating as direct host" >&2
-        echo "$pattern"
-    fi
-}
-
-## Resolve a comma-separated (or single) host pattern.
-function get_hosts_from_pattern {
-    local input="$1"
-
-    # Quick check for unambiguous direct formats (no commas)
-    if is_ip "$input"; then
-        echo "$input"
-        return
-    fi
-    if is_user_host "$input" && [[ "$input" != *","* ]]; then
-        echo "$input"
-        return
-    fi
-
-    # Split on comma and resolve each part
-    local saved_ifs="$IFS"
-    IFS=','
-    for part in $input; do
-        # Trim leading/trailing whitespace
-        part=$(echo "$part" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        [[ -z "$part" ]] && continue
-        resolve_single_host "$part"
-    done
-    IFS="$saved_ifs"
-}
-
-## Read host patterns from a config file (one per line, # comments, blank lines ignored).
-function read_hosts_from_config {
-    local config_file="$1"
-    [[ ! -f "$config_file" ]] && { PrintError "Config file not found: $config_file"; return 1; }
-
-    while read -r line; do
-        # Strip comments and whitespace
-        line="${line%%#*}"
-        line=$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        [[ -z "$line" ]] && continue
-        get_hosts_from_pattern "$line"
-    done < "$config_file"
-}
-
-## Build the final (deduplicated) host list from all configured sources.
-function build_host_list {
-    HOST_LIST=()
-    local -a raw_hosts=()
-
-    # 1. From config file
-    if [[ -n "$ARG_CONFIG" ]]; then
-        log_info "Reading hosts from config file: $ARG_CONFIG"
-        while read -r h; do
-            [[ -n "$h" ]] && raw_hosts+=("$h")
-        done < <(read_hosts_from_config "$ARG_CONFIG")
-    fi
-
-    # 2. From command-line --hosts
-    for pattern in "${ARG_HOSTS[@]}"; do
-        while read -r h; do
-            [[ -n "$h" ]] && raw_hosts+=("$h")
-        done < <(get_hosts_from_pattern "$pattern")
-    done
-
-    # Deduplicate while preserving order
-    local -A seen=()
-    for h in "${raw_hosts[@]}"; do
-        if [[ -z "${seen[$h]:-}" ]]; then
-            seen[$h]=1
-            HOST_LIST+=("$h")
-        fi
-    done
-
-    log_debug "Resolved host list (${#HOST_LIST[@]}): ${HOST_LIST[*]}"
-}
-
-# ============================================================================
-# Concurrency control
-# ============================================================================
-
-## Determine the maximum number of concurrent sync jobs.
-function get_concurrent_jobs {
-    local recommended
-
-    # Explicit user override
-    if [[ -n "$ARG_CONCURRENT_JOBS" && "$ARG_CONCURRENT_JOBS" -gt 0 ]]; then
-        echo "$ARG_CONCURRENT_JOBS"
-        return
-    fi
-
-    # Use predefined GetConcurrencyBuildJobs if available
-    if declare -f GetConcurrencyBuildJobs &>/dev/null; then
-        recommended=$(GetConcurrencyBuildJobs 2>/dev/null)
-    fi
-    if [[ -z "$recommended" || "$recommended" -le 0 ]]; then
-        recommended=$(nproc 2>/dev/null || echo 4)
-    fi
-
-    # Cap at host count; minimum 1
-    local host_count=${#HOST_LIST[@]}
-    [[ $recommended -gt $host_count ]] && recommended=$host_count
-    [[ $recommended -lt 1 ]] && recommended=1
-
-    echo "$recommended"
-}
-
-## Block until at least one job slot is free.
-function wait_for_slot {
-    local max_jobs="$1"
-    local host pid running
-
-    while true; do
-        running=0
-        for host in "${!JOB_PIDS[@]}"; do
-            pid="${JOB_PIDS[$host]}"
-            if kill -0 "$pid" 2>/dev/null; then
-                ((running++))
-            else
-                # Collect exit code, then clean up PID tracking
-                wait "$pid" 2>/dev/null
-                JOB_EXIT_CODES["$host"]=$?
-                unset "JOB_PIDS[$host]"
-            fi
-        done
-
-        [[ $running -lt $max_jobs ]] && break
-        sleep 0.1
-    done
-}
-
-## Launch a background sync job for a single host.
-function launch_sync_job {
-    local host="$1"
-
-    wait_for_slot "$(get_concurrent_jobs)"
-
-    # The detail file holds the per-host transfer output for delayed replay
-    # when --show-output is enabled. The status lines are printed live to
-    # stdout (the subshell is NOT redirected), so the user sees progress as
-    # each host finishes instead of waiting for all jobs to complete.
-    local detail_file
-    detail_file=$(mktemp "/tmp/sync_${host//\//_}_XXXXXX.log")
-
-    log_debug "Launching sync job for $host (detail: $detail_file)"
-
-    # Fork a subshell that inherits all functions and variables. The status
-    # lines go straight to stdout; the transfer output is captured by do_sync
-    # and appended to the detail file for later replay.
-    (
-        do_sync "$host" "$detail_file"
-    ) &
-
-    local pid=$!
-    JOB_PIDS["$host"]=$pid
-    JOB_TMPFILES["$host"]=$detail_file
-
-    log_debug "Job started: $host -> PID $pid"
-}
-
-## Wait for every background job and collect results.
-function wait_all_jobs {
-    log_info "Waiting for all sync jobs to finish..."
-
-    # Wait for any remaining running jobs
-    for host in "${!JOB_PIDS[@]}"; do
-        local pid="${JOB_PIDS[$host]}"
-        wait "$pid" 2>/dev/null
-        JOB_EXIT_CODES["$host"]=$?
-        unset "JOB_PIDS[$host]"
-    done
-
-    # Replay each host's transfer output in host-list order, then clean up.
-    # The status lines were already printed live, so only the captured
-    # transfer output is replayed — and only when --show-output is enabled.
-    for host in "${HOST_LIST[@]}"; do
-        local detail_file="${JOB_TMPFILES[$host]:-}"
-        if [[ -n "$detail_file" && -f "$detail_file" ]]; then
-            if [[ "$SHOW_OUTPUT" == "true" ]]; then
-                cat "$detail_file"
-            fi
-            rm -f "$detail_file"
-        fi
-    done
-}
-
-## Clean up on an interrupt signal (SIGINT/SIGTERM/etc.).
-##
-## Terminates any running background sync jobs and removes their temp files so
-## no orphan rsync/ssh processes or leftover files are left behind. The
-## INTERRUPTED flag prevents re-entrancy if multiple signals arrive.
-function cleanup_on_interrupt {
-    # Guard against re-entrancy (e.g. a second Ctrl+C while cleaning up).
-    if [[ "$INTERRUPTED" == "true" ]]; then
-        exit 130
-    fi
-    INTERRUPTED=true
-
-    echo ""
-    PrintWarning "Interrupted! Cleaning up..."
-
-    # Terminate all running background jobs. Each job is a subshell that may
-    # have spawned its own children (e.g. rsync -> ssh), so kill the whole
-    # process tree: first the children, then the subshell itself.
-    for host in "${!JOB_PIDS[@]}"; do
-        local pid="${JOB_PIDS[$host]}"
-        pkill -P "$pid" 2>/dev/null
-        kill "$pid" 2>/dev/null
-        wait "$pid" 2>/dev/null
-        unset "JOB_PIDS[$host]"
-    done
-
-    # Remove any leftover temp files.
-    for host in "${!JOB_TMPFILES[@]}"; do
-        rm -f "${JOB_TMPFILES[$host]}" 2>/dev/null
-        unset "JOB_TMPFILES[$host]"
-    done
-
-    exit 130
 }
 
 # ============================================================================
@@ -877,7 +576,7 @@ function main {
     else
         # ---- Parallel path ----
         for host in "${HOST_LIST[@]}"; do
-            launch_sync_job "$host"
+            launch_job "$host"
         done
 
         # Wait for completion (output is printed inside)

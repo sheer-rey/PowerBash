@@ -79,6 +79,14 @@ run_tests() {
         "grep -c 'source.*predefined' '$SCRIPT'" \
         assert_not_zero
 
+    run_test_case "File sources shared host_discovery module" \
+        "grep -c 'source.*host_discovery' '$SCRIPT'" \
+        assert_not_zero
+
+    run_test_case "File sources shared job_control module" \
+        "grep -c 'source.*job_control' '$SCRIPT'" \
+        assert_not_zero
+
     run_test_case "File uses array-based commands (no eval on sync)" \
         "grep -cE 'eval.*(rsync|scp)' '$SCRIPT' || true" \
         assert_not_found

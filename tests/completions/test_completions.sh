@@ -35,12 +35,13 @@ run_tests() {
 
     # Verify each command is bound to its completion function
     local bindings
-    bindings=$(source "$COMPLETIONS" && complete -p osc_yank fix_owner ArchiveToRDN CreateSSHTunnel SyncToHosts OpenWithEdge)
+    bindings=$(source "$COMPLETIONS" && complete -p osc_yank fix_owner ArchiveToRDN CreateSSHTunnel SyncToHosts ExecOnHosts OpenWithEdge)
     assert_contains "$bindings" "complete -F _osc_yank osc_yank" "osc_yank bound"
     assert_contains "$bindings" "complete -F _fix_owner fix_owner" "fix_owner bound"
     assert_contains "$bindings" "complete -F _ArchiveToRDN ArchiveToRDN" "ArchiveToRDN bound"
     assert_contains "$bindings" "complete -F _CreateSSHTunnel CreateSSHTunnel" "CreateSSHTunnel bound"
     assert_contains "$bindings" "complete -F _SyncToHosts SyncToHosts" "SyncToHosts bound"
+    assert_contains "$bindings" "complete -F _ExecOnHosts ExecOnHosts" "ExecOnHosts bound"
     assert_contains "$bindings" "complete -F _OpenWithEdge OpenWithEdge" "OpenWithEdge bound"
 
     print_section_header "osc_yank"
@@ -99,4 +100,20 @@ run_tests() {
     # should not offer any completion, so the current word is left untouched.
     comma_out=$(run_completion _SyncToHosts SyncToHosts --hosts "localhost,github.com")
     assert_eq "$comma_out" "" "SyncToHosts complete host list offers no completion"
+
+    print_section_header "ExecOnHosts"
+
+    assert_completion _ExecOnHosts "--help --serial --dry-run --show-output --hosts --config --all --jobs --ssh-timeout --known-hosts" "ExecOnHosts -- completes long options" ExecOnHosts --
+    assert_completion _ExecOnHosts "--serial --show-output --ssh-timeout" "ExecOnHosts --s filters prefix" ExecOnHosts --s
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts - completes all options" ExecOnHosts -
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> completes options" ExecOnHosts ""
+    assert_completion _ExecOnHosts "-h --help -v --serial --dry-run --show-output --hosts -c --config --all -j --jobs --ssh-timeout --known-hosts" "ExecOnHosts <space> after flag completes options" ExecOnHosts --serial ""
+
+    # After the "--" command separator, nothing is completed (remote command).
+    assert_completion _ExecOnHosts "" "ExecOnHosts after -- completes nothing" ExecOnHosts --hosts localhost -- ""
+
+    # Comma-separated host list: the prefix before the comma must be preserved.
+    comma_out=$(run_completion _ExecOnHosts ExecOnHosts --hosts "localhost,")
+    assert_contains "$comma_out" "localhost," "ExecOnHosts --hosts localhost, keeps comma prefix"
+    assert_not_contains "$comma_out" "-h --help" "ExecOnHosts --hosts localhost, does not complete options"
 }

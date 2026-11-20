@@ -1,0 +1,164 @@
+#!/bin/bash
+####################################################################################################
+# @file     job_control
+# @brief    Shared parallel job control for multi-host nicetools scripts (SyncToHosts, ExecOnHosts).
+#
+# Sourced (not executed); depends on the `predefined` library for PrintWarning
+# and on the caller for the JOB_PIDS / JOB_TMPFILES / JOB_EXIT_CODES associative
+# arrays, the HOST_LIST array, the ARG_CONCURRENT_JOBS / SHOW_OUTPUT / INTERRUPTED
+# globals, the log_* helpers, and the JOB_* configuration globals below (all
+# resolved at call time).
+#
+# Caller configuration globals:
+#   JOB_LABEL         - noun used in log messages (e.g. "sync" / "exec")
+#   JOB_TMP_PREFIX    - temp detail-file name prefix (e.g. "sync" / "exec")
+#   JOB_WORK_FUNC     - per-host function to run inside the background job,
+#                       invoked as: JOB_WORK_FUNC "<host>" "<detail file>"
+#   JOB_REPLAY_DETAIL - "true" to replay captured output in wait_all_jobs when
+#                       --show-output is on; "false" to only clean up (callers
+#                       that stream their own output live)
+#
+# @author   sheer.rey<sheer.rey@gmail.com>
+# @date     11/17/2026
+# @version  1.0
+####################################################################################################
+
+## Determine the maximum number of concurrent jobs.
+function get_concurrent_jobs {
+    local recommended
+
+    # Explicit user override
+    if [[ -n "$ARG_CONCURRENT_JOBS" && "$ARG_CONCURRENT_JOBS" -gt 0 ]]; then
+        echo "$ARG_CONCURRENT_JOBS"
+        return
+    fi
+
+    # Use predefined GetConcurrencyBuildJobs if available
+    if declare -f GetConcurrencyBuildJobs &>/dev/null; then
+        recommended=$(GetConcurrencyBuildJobs 2>/dev/null)
+    fi
+    if [[ -z "$recommended" || "$recommended" -le 0 ]]; then
+        recommended=$(nproc 2>/dev/null || echo 4)
+    fi
+
+    # Cap at host count; minimum 1
+    local host_count=${#HOST_LIST[@]}
+    [[ $recommended -gt $host_count ]] && recommended=$host_count
+    [[ $recommended -lt 1 ]] && recommended=1
+
+    echo "$recommended"
+}
+
+## Block until at least one job slot is free.
+function wait_for_slot {
+    local max_jobs="$1"
+    local host pid running
+
+    while true; do
+        running=0
+        for host in "${!JOB_PIDS[@]}"; do
+            pid="${JOB_PIDS[$host]}"
+            if kill -0 "$pid" 2>/dev/null; then
+                ((running++))
+            else
+                # Collect exit code, then clean up PID tracking
+                wait "$pid" 2>/dev/null
+                JOB_EXIT_CODES["$host"]=$?
+                unset "JOB_PIDS[$host]"
+            fi
+        done
+
+        [[ $running -lt $max_jobs ]] && break
+        sleep 0.1
+    done
+}
+
+## Launch a background job for a single host.
+##
+## The work function (JOB_WORK_FUNC) is forked in a subshell that inherits all
+## variables and functions. Its status lines go straight to stdout; its captured
+## output is written to a per-host detail file for later replay by wait_all_jobs
+## (when JOB_REPLAY_DETAIL is enabled) or for cleanup by cleanup_on_interrupt.
+function launch_job {
+    local host="$1"
+
+    wait_for_slot "$(get_concurrent_jobs)"
+
+    local detail_file
+    detail_file=$(mktemp "/tmp/${JOB_TMP_PREFIX}_${host//\//_}_XXXXXX.log")
+
+    log_debug "Launching ${JOB_LABEL} job for $host (detail: $detail_file)"
+
+    # Fork a subshell that inherits all functions and variables.
+    (
+        "$JOB_WORK_FUNC" "$host" "$detail_file"
+    ) &
+
+    local pid=$!
+    JOB_PIDS["$host"]=$pid
+    JOB_TMPFILES["$host"]=$detail_file
+
+    log_debug "Job started: $host -> PID $pid"
+}
+
+## Wait for every background job, collect exit codes, replay output (when the
+## caller enabled it), and clean up temp files.
+function wait_all_jobs {
+    log_info "Waiting for all ${JOB_LABEL} jobs to finish..."
+
+    # Wait for any remaining running jobs
+    for host in "${!JOB_PIDS[@]}"; do
+        local pid="${JOB_PIDS[$host]}"
+        wait "$pid" 2>/dev/null
+        JOB_EXIT_CODES["$host"]=$?
+        unset "JOB_PIDS[$host]"
+    done
+
+    # Replay each host's captured output in host-list order (only when the
+    # caller configured replay and --show-output is on), then remove temp files.
+    for host in "${HOST_LIST[@]}"; do
+        local detail_file="${JOB_TMPFILES[$host]:-}"
+        if [[ -n "$detail_file" && -f "$detail_file" ]]; then
+            if [[ "$JOB_REPLAY_DETAIL" == "true" && "$SHOW_OUTPUT" == "true" ]]; then
+                cat "$detail_file"
+            fi
+            rm -f "$detail_file"
+            unset "JOB_TMPFILES[$host]"
+        fi
+    done
+}
+
+## Clean up on an interrupt signal (SIGINT/SIGTERM/etc.).
+##
+## Terminates any running background jobs and removes their temp files so no
+## orphan ssh/rsync processes or leftover files are left behind. The
+## INTERRUPTED flag prevents re-entrancy if multiple signals arrive.
+function cleanup_on_interrupt {
+    # Guard against re-entrancy (e.g. a second Ctrl+C while cleaning up).
+    if [[ "$INTERRUPTED" == "true" ]]; then
+        exit 130
+    fi
+    INTERRUPTED=true
+
+    echo ""
+    PrintWarning "Interrupted! Cleaning up..."
+
+    # Terminate all running background jobs. Each job is a subshell that may
+    # have spawned its own children (e.g. ssh), so kill the whole process
+    # tree: first the children, then the subshell itself.
+    for host in "${!JOB_PIDS[@]}"; do
+        local pid="${JOB_PIDS[$host]}"
+        pkill -P "$pid" 2>/dev/null
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        unset "JOB_PIDS[$host]"
+    done
+
+    # Remove any leftover temp files.
+    for host in "${!JOB_TMPFILES[@]}"; do
+        rm -f "${JOB_TMPFILES[$host]}" 2>/dev/null
+        unset "JOB_TMPFILES[$host]"
+    done
+
+    exit 130
+}

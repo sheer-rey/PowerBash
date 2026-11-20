@@ -1,0 +1,578 @@
+#!/bin/bash
+####################################################################################################
+# @file    ExecOnHosts
+# @brief   Universal multi-host command execution tool via SSH.
+#
+# Automatically handles the two host-key exceptions that normally block
+# unattended multi-host execution:
+#   1. First connection   -> the new host key is auto-accepted and stored
+#                            (no interactive "yes" prompt).
+#   2. Changed host key   -> the stale known_hosts entry is auto-removed
+#                            (ssh-keygen -R) and the command is retried once.
+#
+# @author  sheer.rey<sheer.rey@gmail.com>
+# @date    11/17/2026
+# @version 1.0
+####################################################################################################
+
+# script root directory
+script_root="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+
+# load predefined variables and functions
+if [ -f "${script_root}/../predefined" ]; then
+    source "${script_root}/../predefined"
+else
+    PrintError "predefined file not found in ${script_root}!"
+    exit 1
+fi
+
+# load shared host discovery functions (also used by SyncToHosts)
+if [ -f "${script_root}/../host_discovery" ]; then
+    source "${script_root}/../host_discovery"
+else
+    PrintError "host_discovery file not found in ${script_root}!"
+    exit 1
+fi
+
+# load shared job control functions (also used by SyncToHosts)
+if [ -f "${script_root}/../job_control" ]; then
+    source "${script_root}/../job_control"
+else
+    PrintError "job_control file not found in ${script_root}!"
+    exit 1
+fi
+
+# per-host job configuration consumed by the shared job_control module.
+# ExecOnHosts streams each host's output live as the job finishes, so
+# wait_all_jobs only cleans up the detail files (no replay).
+JOB_LABEL="exec"
+JOB_TMP_PREFIX="exec"
+JOB_WORK_FUNC="do_exec"
+JOB_REPLAY_DETAIL=false
+
+# ============================================================================
+# Configuration constants
+# ============================================================================
+# Support test environment variable to speed up testing
+readonly DEFAULT_CONNECT_TIMEOUT="${ST_SSH_TIMEOUT:-5}"
+
+# ============================================================================
+# Global variables
+# ============================================================================
+
+# Command-line arguments
+declare -a ARG_HOSTS=()
+declare -a ARG_COMMAND=()
+ARG_CONFIG=""
+ARG_CONNECT_TIMEOUT=""
+ARG_CONCURRENT_JOBS=""
+ARG_KNOWN_HOSTS=""
+
+# Runtime flags
+VERBOSE_LEVEL=0
+SERIAL_MODE=false
+DRY_RUN=false
+# Per-host command output is hidden by default; --show-output reveals it.
+SHOW_OUTPUT=false
+
+# Host list and execution results
+declare -a HOST_LIST=()
+declare -A EXEC_RESULTS=()
+
+# Concurrency control (parallel mode)
+declare -A JOB_PIDS=()
+declare -A JOB_TMPFILES=()
+declare -A JOB_EXIT_CODES=()
+
+# Signal handling
+INTERRUPTED=false
+
+# ============================================================================
+# Help
+# ============================================================================
+function PrintHelp {
+    cat <<EOF
+Usage: $(basename "${BASH_SOURCE[0]}") [OPTIONS] -- <COMMAND> [ARGS...]
+
+Execute a command on multiple remote hosts via SSH.
+
+OPTIONS:
+  General:
+    -h, --help               Print this help message and exit
+    -v                       Increase verbosity (use -vv or -vvv for more detail)
+    --serial                 Serial execution (one host at a time, default: parallel)
+    --dry-run                Print the ssh command without actually connecting
+    --show-output            Print per-host command output (default: status lines only)
+
+  Host selection:
+    --hosts <PATTERN>        Target host pattern:
+                               - Wildcards match SSH config hosts: --hosts "Hygon-*"
+                               - Comma-separated list:             --hosts "host1,host2"
+                               - Direct IP or user@host:           --hosts "192.168.1.10"
+                               - Mix freely:                       --hosts "Hygon-*,10.0.0.5"
+    -c, --config <FILE>      Read host list from config file (one pattern per line)
+    --all                    Execute on ALL hosts defined in SSH config
+
+  SSH options:
+    --ssh-timeout <SECONDS>  SSH connection timeout (default: ${DEFAULT_CONNECT_TIMEOUT})
+    --known-hosts <FILE>     known_hosts file to read/update (default: ~/.ssh/known_hosts)
+
+  Concurrency:
+    -j, --jobs <N>           Max concurrent exec jobs (default: auto-detect)
+
+  Command:
+    Everything after "--" is executed verbatim on every host.
+
+  Host key handling:
+    1. First connection    -> new host keys are auto-accepted and stored in
+                              known_hosts (StrictHostKeyChecking=accept-new)
+    2. Changed host key    -> the stale known_hosts entry is removed with
+                              ssh-keygen -R and the command is retried once
+
+  Host resolution rules:
+    1. IP address or user@host  -->  Use directly (no SSH config lookup)
+    2. Pattern with * or ?      -->  Match against SSH config (~/.ssh/config)
+    3. Plain hostname           -->  Try SSH config first; fallback to direct host
+
+EXAMPLES:
+    # Uptime on wildcard-matched hosts
+    $(basename "${BASH_SOURCE[0]}") --hosts "Hygon-*" -- uptime
+
+    # Direct IP addresses, serial mode
+    $(basename "${BASH_SOURCE[0]}") --serial --hosts "192.168.1.10,192.168.1.11" -- df -h
+
+    # Command with its own flags (must come after --)
+    $(basename "${BASH_SOURCE[0]}") --hosts "web-01" -- ls -la /var/log
+
+    # Use config file and a dedicated known_hosts file
+    $(basename "${BASH_SOURCE[0]}") --config hosts.conf --known-hosts ~/.ssh/known_hosts.prod -- uptime
+
+    # Dry-run on all SSH config hosts
+    $(basename "${BASH_SOURCE[0]}") --all --dry-run -- whoami
+
+IMPORTANT:
+    1. Always separate the remote command from this tool's options with "--",
+       otherwise command flags (e.g. -la) are parsed as options of this tool.
+    2. Arguments that contain shell wildcards (* or ?) MUST be quoted,
+       otherwise the shell expands them into local filenames before this
+       script sees them. For example, use --hosts "Hygon-*", not --hosts Hygon-*
+EOF
+}
+
+# ============================================================================
+# Logging helpers (verbosity-controlled)
+# ============================================================================
+function log_warn  { [[ $VERBOSE_LEVEL -ge 1 ]] && PrintWarning "$*"; }
+function log_info  { [[ $VERBOSE_LEVEL -ge 1 ]] && PrintInfo "$*"; }
+function log_debug { [[ $VERBOSE_LEVEL -ge 2 ]] && PrintDebug "$*"; }
+function log_trace { [[ $VERBOSE_LEVEL -ge 3 ]] && PrintDebug "[TRACE] $*"; }
+
+# Print a per-host status line. When the 4th arg is "true", a multi-line
+# separator block is printed (used when per-host command output follows, to
+# visually separate each host's block). Otherwise a single compact line is
+# printed. The status tag is colorized for readability.
+function output_separator {
+    local host="$1"
+    local tag="$2"
+    local msg="$3"
+    local full="${4:-false}"
+
+    # Map the status tag to a color.
+    local color="$font_reset"
+    case "$tag" in
+        OK)      color="$font_green" ;;
+        SKIP)    color="$font_yellow" ;;
+        FAIL)    color="$font_red" ;;
+        DRY-RUN) color="$font_cyan" ;;
+    esac
+
+    if [[ "$full" == "true" ]]; then
+        echo ""
+        echo -e "${font_bold}========================================${font_reset}"
+        echo -e "${color}[${tag}] ${host} - ${msg}${font_reset}"
+        echo -e "${font_bold}========================================${font_reset}"
+    else
+        echo -e "${color}[${tag}] ${host} - ${msg}${font_reset}"
+    fi
+}
+
+# ============================================================================
+# SSH execution engine
+# ============================================================================
+
+## Build the ssh command as a bash array (no eval required), returned as a
+## newline-separated string so the caller can reconstruct the array.
+##
+## Host-key behavior:
+##   - StrictHostKeyChecking=accept-new auto-accepts and stores NEW host keys
+##     on first connection (replaces the interactive "yes" prompt), while
+##     still refusing keys that CHANGED (handled by run_remote).
+function build_ssh_cmd {
+    local host="$1"
+    shift
+    local -a cmd=("$@")
+
+    local -a ssh_cmd=(
+        "ssh"
+        "-o" "ConnectTimeout=${ARG_CONNECT_TIMEOUT:-$DEFAULT_CONNECT_TIMEOUT}"
+        "-o" "ConnectionAttempts=1"
+        "-o" "StrictHostKeyChecking=accept-new"
+    )
+    if [[ -n "$ARG_KNOWN_HOSTS" ]]; then
+        ssh_cmd+=("-o" "UserKnownHostsFile=${ARG_KNOWN_HOSTS}")
+    fi
+    ssh_cmd+=("$host" "${cmd[@]}")
+
+    printf '%s\n' "${ssh_cmd[@]}"
+}
+
+## Strip a leading "user@" from a host string (ssh-keygen needs the bare host).
+function bare_host {
+    echo "${1#*@}"
+}
+
+## Return the known_hosts file to operate on (user override or default).
+function effective_known_hosts_file {
+    echo "${ARG_KNOWN_HOSTS:-${HOME}/.ssh/known_hosts}"
+}
+
+## Log (verbose mode only) whether the host already has a known_hosts entry,
+## i.e. whether this connection is likely a first connection.
+function note_host_key_status {
+    local host="$1"
+    local keyhost
+    keyhost=$(bare_host "$host")
+    local kh_file
+    kh_file=$(effective_known_hosts_file)
+
+    if ssh-keygen -F "$keyhost" -f "$kh_file" >/dev/null 2>&1; then
+        log_trace "Host '$host' already has a known_hosts entry"
+    else
+        log_info "Host '$host' has no known_hosts entry yet; the new host key will be auto-accepted on first connection"
+    fi
+}
+
+## Remove the stale known_hosts entry after a host-key change was detected.
+## The subsequent retry (StrictHostKeyChecking=accept-new) stores the new key.
+function remediate_changed_key {
+    local host="$1"
+    local keyhost
+    keyhost=$(bare_host "$host")
+    local kh_file
+    kh_file=$(effective_known_hosts_file)
+
+    PrintWarning "Host key for '$host' has CHANGED; removing the stale known_hosts entry and retrying..."
+
+    if ssh-keygen -R "$keyhost" -f "$kh_file" >/dev/null 2>&1; then
+        log_info "Removed stale host key entry for '$keyhost' from $kh_file"
+    else
+        PrintWarning "Failed to remove the stale host key entry for '$keyhost' ($kh_file may not exist or be unwritable)"
+    fi
+}
+
+## Run the command on a single host, capturing all output to $out_file.
+##
+## Handles the changed-host-key exception: when ssh refuses the connection
+## with the "REMOTE HOST IDENTIFICATION HAS CHANGED" banner, the stale entry
+## is removed and the command is retried once.
+##
+## Return: the raw ssh exit code (255 = ssh-level failure, otherwise the
+##         remote command's exit code).
+function run_remote {
+    local host="$1"
+    local out_file="$2"
+    shift 2
+    local -a cmd=("$@")
+
+    local -a ssh_cmd=()
+    local line
+    while IFS= read -r line; do
+        ssh_cmd+=("$line")
+    done < <(build_ssh_cmd "$host" "${cmd[@]}")
+
+    local rc
+    "${ssh_cmd[@]}" >"$out_file" 2>&1
+    rc=$?
+
+    # Changed host key: remediate and retry once. The retry stores the new key.
+    if [[ $rc -ne 0 ]] && grep -q "REMOTE HOST IDENTIFICATION HAS CHANGED" "$out_file" 2>/dev/null; then
+        log_trace "Host-key change detected for '$host'; remediating known_hosts..."
+        remediate_changed_key "$host"
+        "${ssh_cmd[@]}" >"$out_file" 2>&1
+        rc=$?
+    fi
+
+    return $rc
+}
+
+## Execute the command on a single host and report its status.
+##
+## Return: 0 = OK, 1 = SKIP (ssh-level failure, e.g. unreachable), 2 = FAIL
+##         (remote command exited non-zero).
+function do_exec {
+    local host="$1"
+    # Optional detail file supplied by launch_exec_job in parallel mode; empty
+    # in serial mode where a private temp file is used instead.
+    local detail_file="${2:-}"
+
+    # Verbose-only hint about the host-key status (first connection vs known).
+    [[ $VERBOSE_LEVEL -ge 1 ]] && note_host_key_status "$host"
+
+    # --- Dry run: show the ssh command without connecting ---
+    if [[ "$DRY_RUN" == "true" ]]; then
+        output_separator "$host" "DRY-RUN" "Would execute" "$SHOW_OUTPUT"
+        local -a dry_cmd=()
+        local line
+        while IFS= read -r line; do
+            dry_cmd+=("$line")
+        done < <(build_ssh_cmd "$host" "${ARG_COMMAND[@]}")
+        echo -e "  ${font_cyan}Command:${font_reset} ${dry_cmd[*]}"
+        return 0
+    fi
+
+    # Output sink: the shared detail file (parallel) or a private temp (serial).
+    local out_file
+    if [[ -n "$detail_file" ]]; then
+        out_file="$detail_file"
+    else
+        out_file=$(mktemp "/tmp/exec_out_${host//\//_}_XXXXXX.log")
+    fi
+
+    # --- Execute ---
+    local rc
+    run_remote "$host" "$out_file" "${ARG_COMMAND[@]}"
+    rc=$?
+
+    # --- Status line (mapped from the raw ssh exit code) ---
+    # ssh uses 255 for its own failures (unreachable, auth, host key); any
+    # other code is the remote command's exit status.
+    if [[ $rc -eq 0 ]]; then
+        output_separator "$host" "OK" "Succeeded" "$SHOW_OUTPUT"
+    elif [[ $rc -eq 255 ]]; then
+        output_separator "$host" "SKIP" "Unreachable or ssh error (exit code: ${rc})" "$SHOW_OUTPUT"
+    else
+        output_separator "$host" "FAIL" "Command failed (exit code: ${rc})" "$SHOW_OUTPUT"
+    fi
+
+    # Replay the captured command output when --show-output is given.
+    if [[ "$SHOW_OUTPUT" == "true" && -s "$out_file" ]]; then
+        cat "$out_file"
+    fi
+
+    # In serial mode the temp file is owned by this run.
+    if [[ -z "$detail_file" ]]; then
+        rm -f "$out_file"
+    fi
+
+    # Normalize the exit code for the summary mapping.
+    if [[ $rc -eq 0 ]]; then return 0; fi
+    if [[ $rc -eq 255 ]]; then return 1; fi
+    return 2
+}
+
+# ============================================================================
+# Argument parsing
+# ============================================================================
+
+function parse_args {
+    local sopt="hvc:j:"
+    local lopt="help,verbose,serial,show-output,dry-run,hosts:,config:,all,jobs:,ssh-timeout:,known-hosts:"
+
+    if ! ParseArguments "$(basename "${BASH_SOURCE[0]}")" $sopt $lopt "$@"; then
+        exit 1
+    fi
+    eval set -- "$parsed_args"
+
+    while true; do
+        case "$1" in
+            -h|--help)
+                PrintHelp
+                exit 0
+                ;;
+            -v|--verbose)
+                VERBOSE_LEVEL=$((VERBOSE_LEVEL + 1))
+                # Map verbosity to the predefined log level so the Print* helpers
+                # emit output. -v -> info, -vv/-vvv -> debug (trace reuses
+                # PrintDebug with a [TRACE] prefix).
+                if [[ $VERBOSE_LEVEL -ge 2 ]]; then
+                    SC_LOG_LEVEL="debug"
+                else
+                    SC_LOG_LEVEL="info"
+                fi
+                shift
+                ;;
+            --hosts)
+                ARG_HOSTS+=("$2")
+                shift 2
+                ;;
+            -c|--config)
+                ARG_CONFIG="$2"
+                shift 2
+                ;;
+            --all)
+                ARG_HOSTS+=("all")
+                shift
+                ;;
+            --ssh-timeout)
+                ARG_CONNECT_TIMEOUT="$2"
+                shift 2
+                ;;
+            --known-hosts)
+                ARG_KNOWN_HOSTS="$2"
+                shift 2
+                ;;
+            -j|--jobs)
+                ARG_CONCURRENT_JOBS="$2"
+                shift 2
+                ;;
+            --serial)
+                SERIAL_MODE=true
+                shift
+                ;;
+            --show-output)
+                SHOW_OUTPUT=true
+                shift
+                ;;
+            --dry-run)
+                DRY_RUN=true
+                # When dry-running, serial mode gives cleaner output
+                SERIAL_MODE=true
+                shift
+                ;;
+            --)
+                shift
+                # Everything after "--" is the remote command, verbatim.
+                ARG_COMMAND=("$@")
+                break
+                ;;
+            *)
+                PrintError "unrecognized option: $1"
+                exit 1
+                ;;
+        esac
+    done
+}
+
+# ============================================================================
+# Validation
+# ============================================================================
+
+function validate_args {
+    local errors=0
+
+    if [[ ${#ARG_COMMAND[@]} -eq 0 ]]; then
+        PrintError "No remote command specified; put the command after '--'"
+        PrintError "  Example: $(basename "${BASH_SOURCE[0]}") --hosts \"Hygon-*\" -- uptime"
+        errors=$((errors + 1))
+    fi
+
+    if [[ -z "$ARG_CONFIG" && ${#ARG_HOSTS[@]} -eq 0 ]]; then
+        PrintError "No target hosts; use --hosts <PATTERN>, --config <FILE>, or --all"
+        errors=$((errors + 1))
+    fi
+
+    return $errors
+}
+
+# ============================================================================
+# Summary
+# ============================================================================
+
+function print_summary {
+    local total="$1"
+
+    # Per-host status lines are already printed live during execution, so the
+    # summary only reports the aggregate counts.
+    local count_ok=0 count_skip=0 count_fail=0
+    for host in "${HOST_LIST[@]}"; do
+        local status="${EXEC_RESULTS[$host]:-UNKNOWN}"
+        case "$status" in
+            OK)   ((count_ok++)) ;;
+            SKIP) ((count_skip++)) ;;
+            FAIL) ((count_fail++)) ;;
+            *)    ((count_fail++)) ;;
+        esac
+    done
+
+    echo ""
+    PrintInfo "${font_bold}Exec Summary:${font_reset}  ${font_cyan}Total: ${total}${font_reset}  ${font_green}OK: ${count_ok}${font_reset}  ${font_yellow}SKIP: ${count_skip}${font_reset}  ${font_red}FAIL: ${count_fail}${font_reset}"
+}
+
+# ============================================================================
+# Main Body
+# ============================================================================
+
+function main {
+    # --- Signal handling ---
+    # Trap common interrupt/termination signals so background exec jobs and
+    # temp files are cleaned up instead of leaving orphan processes behind.
+    trap cleanup_on_interrupt INT TERM HUP QUIT
+
+    # --- Parse & validate ---
+    parse_args "$@"
+    validate_args || exit 1
+
+    # --- Discover hosts ---
+    log_info "Discovering target hosts..."
+    build_host_list
+
+    if [[ ${#HOST_LIST[@]} -eq 0 ]]; then
+        PrintError "No hosts found to execute on"
+        exit 1
+    fi
+
+    # --- Pre-flight summary ---
+    echo ""
+    PrintInfo "Exec plan:"
+    PrintInfo "  Hosts:       ${#HOST_LIST[@]}"
+    PrintInfo "  Command:     ${ARG_COMMAND[*]}"
+    PrintInfo "  SSH timeout: ${ARG_CONNECT_TIMEOUT:-$DEFAULT_CONNECT_TIMEOUT}s"
+    if [[ "$SERIAL_MODE" == "true" ]]; then
+        PrintInfo "  Mode:        Serial"
+    else
+        PrintInfo "  Mode:        Parallel ($(get_concurrent_jobs) concurrent jobs)"
+    fi
+    [[ "$DRY_RUN" == "true" ]] && PrintInfo "  *** DRY-RUN MODE ***"
+    echo ""
+
+    # --- Execute ---
+    if [[ "$SERIAL_MODE" == "true" ]]; then
+        # ---- Serial path ----
+        for host in "${HOST_LIST[@]}"; do
+            do_exec "$host"
+            local rc=$?
+            case $rc in
+                0) EXEC_RESULTS["$host"]="OK"   ;;
+                1) EXEC_RESULTS["$host"]="SKIP" ;;
+                *) EXEC_RESULTS["$host"]="FAIL" ;;
+            esac
+        done
+    else
+        # ---- Parallel path ----
+        for host in "${HOST_LIST[@]}"; do
+            launch_job "$host"
+        done
+
+        # Wait for completion and collect exit codes
+        wait_all_jobs
+
+        # Collect results from exit codes
+        for host in "${HOST_LIST[@]}"; do
+            local rc="${JOB_EXIT_CODES[$host]:-1}"
+            case $rc in
+                0) EXEC_RESULTS["$host"]="OK"   ;;
+                1) EXEC_RESULTS["$host"]="SKIP" ;;
+                *) EXEC_RESULTS["$host"]="FAIL" ;;
+            esac
+        done
+    fi
+
+    # --- Summary ---
+    print_summary "${#HOST_LIST[@]}"
+
+    echo ""
+    PrintInfo "All done."
+}
+
+# --- Run ---
+main "$@"
