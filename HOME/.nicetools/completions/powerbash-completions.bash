@@ -133,8 +133,12 @@ _CreateSSHTunnel() {
             COMPREPLY=( $(compgen -W "$(seq 1 65535)" -- "${cur}") )
             return 0
             ;;
-        -P|--jump-profile)
+        -F|--jump-profile)
             COMPREPLY=( $(compgen -W "$(_powerbash_ssh_profiles)" -- "${cur}") )
+            return 0
+            ;;
+        -P|--jump-port)
+            COMPREPLY=( $(compgen -W "$(seq 1 65535)" -- "${cur}") )
             return 0
             ;;
         -U|--jump-user)
@@ -151,7 +155,7 @@ _CreateSSHTunnel() {
     esac
 
     if [[ "${cur}" == -* || -z "${cur}" ]]; then
-        COMPREPLY=( $(compgen -W "-v --verbose -p --port -P --jump-profile -U --jump-user -H --jump-host -h --help" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "-v --verbose -p --port -F --jump-profile -P --jump-port -U --jump-user -H --jump-host -h --help" -- "${cur}") )
         return 0
     fi
 

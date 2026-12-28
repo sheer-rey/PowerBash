@@ -157,7 +157,7 @@ for convenience, clarity, and efficiency.
 
 - **`CreateSSHTunnel`:**  
   - Create an SSH tunnel to a remote server, optionally through a jump host.
-  - Supports SSH config profiles (`-P`), jump user/host, local port, and verbose output.
+  - Supports SSH config profiles (`-F`), jump user/host/port (`-U`, `-H`, `-P`), local port, and verbose output.
 
 - **`OpenWithEdge`:**  
   - Open files, paths or URLs with the Windows Microsoft Edge browser from WSL.

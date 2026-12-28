@@ -15,14 +15,13 @@ Restart=always
 RestartSec=3s
 StandardOutput=journal
 StandardError=journal
-SuccessExitStatus=255
 
 # Security settings
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/tmp
+ReadWritePaths=/tmp /run/lock
 
 [Install]
 WantedBy=multi-user.target

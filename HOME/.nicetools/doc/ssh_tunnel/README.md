@@ -14,7 +14,8 @@ The service file uses the following placeholders that will be replaced during in
 - `{{NICETOOLS_PATH}}` - Path to the nicetools directory (e.g., `${HOME}/.nicetools`)
 - `{{USERNAME}}` - Current username (e.g., `sheer.rey`)
 - `{{HOST}}:{{PORT}}` - Target server and port (e.g., `10.65.46.222:8001`)
-- `{{SCRIPT_PARAMS}}` - SSH connection parameters (e.g., `user@10.65.10.11` or `-P My-Jump-Demo`)
+- `{{SCRIPT_PARAMS}}` - SSH connection parameters (e.g., `-U user -H 10.65.10.11 -P 2222` or `-F My-Jump-Demo`); when configured,
+  it also includes `-p <local-port>`
 
 ## Installation Steps
 
@@ -27,10 +28,11 @@ The easiest way to install the SSH tunnel service is using the PowerBash install
 
 During installation, the installer will:
 1. Prompt for the target server and port (e.g., `10.65.46.222:8001`)
-2. Prompt for the jump server (user@ip or SSH profile name, e.g., `user@10.65.10.11` or `My-Jump-Demo`)
-3. Validate both inputs using SSH commands
-4. Replace all placeholders in the `ssh-tunnel.service` file with actual values
-5. Copy the service file to the installation path
+2. Prompt for the local port (optional; leave empty to let CreateSSHTunnel select a free port)
+3. Prompt for the jump server (user@ip or SSH profile name, e.g., `user@10.65.10.11` or `My-Jump-Demo`)
+4. Validate the inputs (format checks and SSH connectivity)
+5. Replace all placeholders in the `ssh-tunnel.service` file with actual values
+6. Copy the service file to the installation path
 
 After installation, you need to save the service file to systemd:
 
@@ -73,7 +75,8 @@ sudo journalctl -u ssh-tunnel.service -f
 The `--enable-ssh-tunnel-service` option allows you to configure the SSH tunnel service during PowerBash installation:
 
 1. **Target server and port**: The remote server you want to connect to (e.g., `10.65.46.222:8001`)
-2. **Jump server**: Either a user@ip format (e.g., `user@10.65.10.11`) or an SSH profile name (e.g., `My-Jump-Demo`)
+2. **Local port (optional)**: Local port to bind on this machine (passed as `-p <port>` to `CreateSSHTunnel`). Leave empty to let `CreateSSHTunnel` select a free port automatically.
+3. **Jump server**: Either a `user@ip[:port]` format (e.g., `user@10.65.10.11:2222`) or an SSH profile name (e.g., `My-Jump-Demo`)
 
 **Example: Interactive prompts (recommended)**
 ```bash
@@ -82,20 +85,28 @@ The `--enable-ssh-tunnel-service` option allows you to configure the SSH tunnel 
 
 **Input Validation:**
 
-The installer will validate both inputs using SSH commands:
+The installer will validate the inputs:
 
 1. **Validate host:port format**: Checks if the input matches the pattern `IP:PORT` (e.g., `10.65.46.222:8001`)
-2. **Validate user@ip format**: Checks if the input matches `user@IP` and attempts to connect to the host using SSH with a 5-second timeout
-3. **Validate SSH profile**: Verifies the profile exists in `~/.ssh/config` and attempts to connect using SSH with a 5-second timeout
-4. **Skip configuration if invalid**: If either input is invalid or unreachable, the SSH tunnel service will not be configured
+2. **Validate local port format (optional)**: If provided, checks the input is a numeric port in the valid TCP port range; empty input skips the `-p` option
+3. **Validate user@ip format**: Checks if the input matches `user@IP[:PORT]` and attempts to connect to the host using SSH with a 5-second timeout
+4. **Validate SSH profile**: Verifies the profile exists in `~/.ssh/config` and attempts to connect using SSH with a 5-second timeout
+5. **Skip configuration if invalid**: If any input is invalid or unreachable, the SSH tunnel service will not be configured
+
+> The installer uses the user's normal SSH host-key verification. If the jump host is new, connect to
+> it manually, verify its fingerprint, and accept it before rerunning the installer.
+
+> Profile names must be a single alias containing letters, digits, dots, underscores, or hyphens, and
+> must not start with a hyphen.
 
 ## Service Configuration
 
 The service is configured to:
 - **Start after** network and SSH services are available
-- **Auto-restart** if the tunnel fails (with 5-second delay)
+- **Auto-restart** if the tunnel fails (with 3-second delay)
 - **Use debug logging** for troubleshooting
 - **Connect to** `{{HOST}}:{{PORT}}` via the `{{SCRIPT_PARAMS}}` jump server
+- **Bind to** the configured local port when `-p` is provided, or auto-select a free port otherwise
 - **Run as** user `{{USERNAME}}`
 - **Support both direct connection** (user@ip) and SSH profile-based connection
 - **Validate connectivity** before configuring the service
@@ -128,7 +139,7 @@ Host {{SSH_PROFILE}}
 ### Test the SSH tunnel manually
 
 ```bash
-{{NICETOOLS_PATH}}/CreateSSHTunnel {{HOST}}:{{PORT}} -P {{SSH_PROFILE}}
+{{NICETOOLS_PATH}}/bin/CreateSSHTunnel {{HOST}}:{{PORT}} -F {{SSH_PROFILE}}
 ```
 
 ### Check if the port is open
@@ -141,7 +152,7 @@ lsof -iTCP:LISTEN | grep ssh
 ## Service Behavior
 
 - The service will automatically start when the system boots and SSH is available
-- If the tunnel disconnects, the service will automatically restart it after 5 seconds
+- If the tunnel disconnects, the service will automatically restart it after 3 seconds
 - The service uses the `Restart=always` directive to ensure continuous operation
 - Port files are stored in `/tmp/` directory for tracking
 

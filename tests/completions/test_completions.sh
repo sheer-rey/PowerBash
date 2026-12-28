@@ -67,10 +67,10 @@ run_tests() {
 
     print_section_header "CreateSSHTunnel"
 
-    assert_completion _CreateSSHTunnel "--verbose --port --jump-profile --jump-user --jump-host --help" "CreateSSHTunnel -- completes long options" CreateSSHTunnel --
-    assert_completion _CreateSSHTunnel "-v --verbose -p --port -P --jump-profile -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel - completes short options" CreateSSHTunnel -
-    assert_completion _CreateSSHTunnel "-v --verbose -p --port -P --jump-profile -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel <space> completes options" CreateSSHTunnel ""
-    assert_completion _CreateSSHTunnel "-v --verbose -p --port -P --jump-profile -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel <space> after flag completes options" CreateSSHTunnel -v ""
+    assert_completion _CreateSSHTunnel "--verbose --port --jump-profile --jump-port --jump-user --jump-host --help" "CreateSSHTunnel -- completes long options" CreateSSHTunnel --
+    assert_completion _CreateSSHTunnel "-v --verbose -p --port -F --jump-profile -P --jump-port -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel - completes short options" CreateSSHTunnel -
+    assert_completion _CreateSSHTunnel "-v --verbose -p --port -F --jump-profile -P --jump-port -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel <space> completes options" CreateSSHTunnel ""
+    assert_completion _CreateSSHTunnel "-v --verbose -p --port -F --jump-profile -P --jump-port -U --jump-user -H --jump-host -h --help" "CreateSSHTunnel <space> after flag completes options" CreateSSHTunnel -v ""
 
     print_section_header "OpenWithEdge"
 

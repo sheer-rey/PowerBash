@@ -27,14 +27,15 @@ fi
 jump_profile=""
 jump_user=""
 jump_host=""
+jump_port=""
 local_port=""
 ssh_pid=""
 port_file=""
 verbose=0
 
 # predefined options
-sopt='vP:U:H:p:h'
-lopt='verbose,jump-profile:,jump-user:,jump-host:,port:,help'
+sopt='vF:U:H:P:p:h'
+lopt='verbose,jump-profile:,jump-user:,jump-host:,jump-port:,port:,help'
 
 # predefined functions
 function PrintHelp {
@@ -47,9 +48,10 @@ OPTIONS:
   General:
     -v, --verbose                 Enable verbose output of ssh command
     -p, --port <PORT>             Specify local port for the tunnel
-    -P, --jump-profile <PROFILE>  Use SSH configuration profile predefined in ~/.ssh/config
+    -F, --jump-profile <PROFILE>  Use SSH configuration profile predefined in ~/.ssh/config
     -U, --jump-user <USER>        Specify jump user
     -H, --jump-host <HOST>        Specify jump host
+    -P, --jump-port <PORT>        Specify jump host SSH port
     -h, --help                    Print this help message and exit
 EOF
 }
@@ -59,9 +61,14 @@ function FindFreePort {
     local lower=8080
     local upper=10921
     local port
+    local ss_output
 
     for (( port = lower; port <= upper; ++port )); do
-        if ! ss -ltnH "( sport = :$port )" 2>&1 | grep -q . &> /dev/null; then
+        if ! ss_output=$(ss -ltnH "( sport = :$port )" 2>&1); then
+            PrintError "Failed to query local port $port: $ss_output"
+            return 1
+        fi
+        if [ -z "$ss_output" ]; then
             echo "$port"
             return 0
         fi
@@ -73,10 +80,9 @@ function FindFreePort {
 
 # Generate unique port file path
 function GeneratePortFile {
-    local key
     local hash
-    key="${remote_ip_and_port}_${jump_host}_${jump_user}_${jump_profile}"
-    hash=$(echo -n "$key" | md5sum | awk '{print $1}')
+    hash=$(printf '%s\0' "$remote_ip_and_port" "$local_port" "$jump_host" "$jump_user" \
+           "$jump_profile" "$jump_port" | md5sum | awk '{print $1}')
     echo "/tmp/ssh_tunnel_${hash}.port"
     return 0
 }
@@ -121,7 +127,7 @@ while true; do
             local_port="$2"
             shift 2
             ;;
-        -P|--jump-profile)
+        -F|--jump-profile)
             jump_profile="$2"
             shift 2
             ;;
@@ -131,6 +137,10 @@ while true; do
             ;;
         -H|--jump-host)
             jump_host="$2"
+            shift 2
+            ;;
+        -P|--jump-port)
+            jump_port="$2"
             shift 2
             ;;
         -h|--help)
@@ -177,23 +187,45 @@ if { [ -n "$jump_host" ] && [ -z "$jump_user" ]; } \
     exit 1
 fi
 
+if [ -n "$jump_port" ] && { ! [[ "$jump_port" =~ ^[0-9]{1,5}$ ]] \
+    || (( 10#$jump_port < 1 || 10#$jump_port > 65535 )); }; then
+    PrintError "invalid jump port '$jump_port'"
+    exit 1
+fi
+
+if [ -n "$local_port" ] && { ! [[ "$local_port" =~ ^[0-9]{1,5}$ ]] \
+    || (( 10#$local_port < 1 || 10#$local_port > 65535 )); }; then
+    PrintError "invalid local port '$local_port'"
+    exit 1
+fi
+
 # Enable error tracing
 enable_error_tracing
 
-# Global lock file for ssh tunnel establish
+# Shared lock file for ssh tunnel establish under /run/lock (all users)
 SSH_TUNNEL_LOCK_FILE="/run/lock/ssh_tunnel.lock"
 
 # Embrace flock to prevent race conditions with concurrent instances
 # Use file descriptor for the lock to keep it alive across the
 # port-scan + ssh-start sequence, so no other instance picks the same port while
 # ssh is still binding.
-exec {SSH_TUNNEL_LOCK_FD}>"$SSH_TUNNEL_LOCK_FILE"
+# Create missing file with noclobber and open it read-only so a pre-existing
+# symlink or file is never truncated.
+if [ ! -e "$SSH_TUNNEL_LOCK_FILE" ]; then
+    ( set -o noclobber; : > "$SSH_TUNNEL_LOCK_FILE" ) &>/dev/null || true
+    chmod a+r "$SSH_TUNNEL_LOCK_FILE" &>/dev/null || true
+fi
+exec {SSH_TUNNEL_LOCK_FD}<"$SSH_TUNNEL_LOCK_FILE"
 flock -x "${SSH_TUNNEL_LOCK_FD}"
 
 # Port selection
 if [ -n "$local_port" ]; then
     # User-specified port: validate it is free
-    if ss -ltnH "( sport = :$local_port )" 2>&1 | grep -q . &> /dev/null; then
+    if ! ss_output=$(ss -ltnH "( sport = :$local_port )" 2>&1); then
+        PrintError "Failed to query local port $local_port: $ss_output"
+        exit 1
+    fi
+    if [ -n "$ss_output" ]; then
         PrintError "Local port $local_port is already in use"
         exit 1
     fi
@@ -208,14 +240,19 @@ port_file=$(GeneratePortFile)
 PrintInfo "Generated port file with path $port_file"
 
 # Build SSH command
-ssh_cmd="ssh -o ExitOnForwardFailure=yes -NL ${local_port}:${remote_ip_and_port}"
-[ -n "$jump_profile" ] && ssh_cmd+=" $jump_profile"
-[ -n "$jump_host" ] && ssh_cmd+=" ${jump_user}@${jump_host}"
-[ $verbose -eq 1 ] && ssh_cmd+=" -v"
+ssh_cmd=(ssh -o ExitOnForwardFailure=yes -N -L "${local_port}:${remote_ip_and_port}")
+[ -n "$jump_port" ] && ssh_cmd+=(-p "$jump_port")
+[ $verbose -eq 1 ] && ssh_cmd+=(-v)
+if [ -n "$jump_profile" ]; then
+    ssh_cmd+=("$jump_profile")
+elif [ -n "$jump_host" ]; then
+    ssh_cmd+=("${jump_user}@${jump_host}")
+fi
 
 # Create SSH tunnel
-PrintInfo "Create ssh tunnel in background with command '$ssh_cmd'"
-eval "$ssh_cmd" &
+printf -v ssh_cmd_display '%q ' "${ssh_cmd[@]}"
+PrintInfo "Create ssh tunnel in background with command '$ssh_cmd_display'"
+"${ssh_cmd[@]}" &
 ssh_pid=$!
 
 # Check if SSH started successfully
@@ -244,5 +281,11 @@ PrintInfo "  Port file: $port_file"
 disable_error_tracing
 
 # Wait for SSH process
-wait "$ssh_pid" &>/dev/null
-PrintInfo "SSH tunnel exited with code: $?"
+if wait "$ssh_pid" &>/dev/null; then
+    ssh_status=0
+else
+    ssh_status=$?
+fi
+ssh_pid=""
+PrintInfo "SSH tunnel exited with code: $ssh_status"
+exit "$ssh_status"
